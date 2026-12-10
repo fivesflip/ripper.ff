@@ -529,6 +529,82 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(404)
 
 
+# --------------------------------------------------------------------------- auto-update
+# Holt neue Versionen von GitHub nach ~/Library/Application Support/ripper.ff/app
+# (start.sh startet bevorzugt diese Kopie) und startet neu, sobald nichts läuft.
+REPO = "fivesflip/ripper.ff"
+UPD_DIR = Path.home() / "Library" / "Application Support" / "ripper.ff" / "app"
+UPD_FILES = ("server.py", "index.html")
+UPD_EVERY = 6 * 3600
+
+
+def _curl(url, out=None, accept=None):
+    cmd = ["curl", "-fsSL", "--max-time", "60", url]
+    if accept:
+        cmd[1:1] = ["-H", f"Accept: {accept}"]
+    if out:
+        cmd += ["-o", str(out)]
+    return subprocess.run(cmd, capture_output=True, text=out is None, check=True).stdout
+
+
+def installed_commit():
+    f = HERE / ".commit"
+    return f.read_text().strip() if f.exists() else ""
+
+
+def fetch_update():
+    """Lädt die neueste Version, falls nötig. True = neue Version liegt bereit."""
+    import tarfile
+    import tempfile
+    sha = _curl(f"https://api.github.com/repos/{REPO}/commits/main",
+                accept="application/vnd.github.sha").strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", sha) or sha == installed_commit():
+        return False
+    with tempfile.TemporaryDirectory() as tmp:
+        tgz = Path(tmp) / "src.tgz"
+        _curl(f"https://codeload.github.com/{REPO}/tar.gz/{sha}", out=tgz)
+        with tarfile.open(tgz) as tf:
+            got = {}
+            for m in tf.getmembers():
+                name = m.name.split("/", 1)[-1]
+                if m.isfile() and name in UPD_FILES:
+                    got[name] = tf.extractfile(m).read()
+        if set(got) != set(UPD_FILES):
+            raise RuntimeError("Update unvollständig")
+        compile(got["server.py"], "server.py", "exec")      # kaputten Code nie installieren
+        UPD_DIR.mkdir(parents=True, exist_ok=True)
+        for name, data in got.items():
+            part = UPD_DIR / (name + ".part")
+            part.write_bytes(data)
+            os.replace(part, UPD_DIR / name)
+        (UPD_DIR / ".commit").write_text(sha + "\n")
+    log(f"SYS ⇪ Update {sha[:7]} geladen – Neustart, sobald nichts läuft", "ok")
+    return True
+
+
+def updater():
+    if os.environ.get("RIPPER_NO_UPDATE") or (HERE / ".git").exists():
+        return                                    # Entwicklerkopie: nie überschreiben
+    time.sleep(5)
+    while True:
+        try:
+            ready = fetch_update()
+        except Exception as e:
+            print(f"Update-Check fehlgeschlagen: {e}")
+            ready = False
+        if ready:
+            while CURRENT is not None or (ENRICH["proc"] and ENRICH["proc"].poll() is None):
+                time.sleep(10)
+            BUS.emit("reload")
+            time.sleep(0.5)
+            print("Neustart mit neuer Version")
+            args = [a for a in sys.argv[1:] if a != "--daemon"]
+            if "--no-browser" not in args:
+                args.append("--no-browser")
+            os.execv(sys.executable, [sys.executable, str(UPD_DIR / "server.py"), *args])
+        time.sleep(UPD_EVERY)
+
+
 def daemonize(logfile):
     """Vom Starter lösen (double fork), damit der Server weiterläuft, wenn die .app-Hülle endet."""
     if os.fork() > 0:
@@ -563,6 +639,7 @@ def main():
             webbrowser.open(f"http://{HOST}:{PORT}/")
         return
     srv.daemon_threads = True
+    threading.Thread(target=updater, daemon=True).start()
     url = f"http://{HOST}:{PORT}/"
     print(f"ripper.ff läuft auf {url}  (Ctrl+C zum Beenden)")
     if "--no-browser" not in sys.argv:

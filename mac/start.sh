@@ -12,6 +12,9 @@ for c in python3.14 python3.13 python3.12 python3.11 python3.10 python3; do
   "$p" -c 'import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)' 2>/dev/null && { PY="$p"; break; }
 done
 [ -z "$PY" ] && { echo "Python 3.10 oder neuer fehlt (brew install python)"; exit 2; }
-nohup "$PY" -u "$RES/server.py" --no-browser >>"$LOG" 2>&1 </dev/null &
+SRV="$RES/server.py"
+UPD="$HOME/Library/Application Support/ripper.ff/app/server.py"   # vom Auto-Update geladen
+[ -f "$UPD" ] && SRV="$UPD"
+nohup "$PY" -u "$SRV" --no-browser >>"$LOG" 2>&1 </dev/null &
 for i in $(seq 1 100); do up && exit 0; sleep 0.1; done
 echo "Server startet nicht – siehe $LOG"; exit 3

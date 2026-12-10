@@ -615,6 +615,11 @@ function connect(){
   es.onmessage = ev => {
     const d = JSON.parse(ev.data);
     if (d.type === 'log') addLog(d.msg, d.level, d.t);
+    else if (d.type === 'reload'){
+      msg('UPDATE…'); es.close();
+      const retry = () => fetch('/api/status').then(r => r.ok ? location.reload() : setTimeout(retry, 500)).catch(() => setTimeout(retry, 500));
+      setTimeout(retry, 1000);
+    }
     else if (d.type === 'job'){
       if (d.state === 'start'){ setBusy(true); msg('RECORDING…'); lastFolder = d.folder; }
       else { setBusy(false); vuTarget = 0;
