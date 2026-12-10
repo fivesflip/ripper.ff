@@ -575,7 +575,7 @@ $('#btnExport').onclick = async () => {
   }));
   try {
     const r = await api('/api/export', {rows, outdir: $('#outdir').value.trim(), folder: $('#folder').value.trim() || playlistTitle, name: 'DRM-Tracks – ' + (playlistTitle || 'Playlist')});
-    toast(`${rows.length} DRM-Spuren exportiert → Finder`);
+    toast(`${rows.length} DRM-Spuren exportiert`);
   } catch (e) { toast(e.message); }
 };
 $('#btnQuit').onclick = async () => {
@@ -615,6 +615,7 @@ function connect(){
   es.onmessage = ev => {
     const d = JSON.parse(ev.data);
     if (d.type === 'log') addLog(d.msg, d.level, d.t);
+    else if (d.type === 'tools') status();
     else if (d.type === 'reload'){
       msg('UPDATE…'); es.close();
       const retry = () => fetch('/api/status').then(r => r.ok ? location.reload() : setTimeout(retry, 500)).catch(() => setTimeout(retry, 500));
@@ -675,8 +676,8 @@ async function status(){
       const [y,m,d] = s.ytdlp_version.split('.').map(Number);
       if ((Date.now() - new Date(y, m-1, d)) / 864e5 > 60){ $('#ledYt').className = 'led warn'; $('#ledYt').title = 'yt-dlp ist älter als 60 Tage – UPDATE empfohlen'; }
     }
-    if (!s.ytdlp) addLog('yt-dlp fehlt → brew install yt-dlp', 'err');
-    if (!s.ffmpeg) addLog('ffmpeg fehlt → brew install ffmpeg', 'err');
+    if (!s.ytdlp) addLog('yt-dlp fehlt → ' + s.hint_yt, 'err');
+    if (!s.ffmpeg) addLog('ffmpeg fehlt → ' + s.hint_ff, 'err');
     if (!$('#outdir').value) $('#outdir').value = store.get('outdir', s.default_out);
   }catch(e){ $('#ledLink').className = 'led bad'; }
 }

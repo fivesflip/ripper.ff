@@ -1,0 +1,59 @@
+name: Windows-Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyinstaller
+      - name: Bauen
+        run: >
+          pyinstaller --onefile --noconsole --name ripper.ff
+          --icon windows/ripper.ff.ico
+          --add-data "server.py;." --add-data "index.html;."
+          --hidden-import tarfile --hidden-import tempfile --hidden-import zipfile
+          windows/launcher.py
+      - name: Smoke-Test
+        shell: pwsh
+        env:
+          RIPPER_NO_UPDATE: "1"
+        run: |
+          Start-Process dist/ripper.ff.exe -ArgumentList "--no-browser"
+          for ($i = 0; $i -lt 30; $i++) {
+            try { $s = Invoke-RestMethod http://127.0.0.1:8765/api/status; break } catch { Start-Sleep 2 }
+          }
+          if (-not $s) { throw "Server antwortet nicht" }
+          $s | ConvertTo-Json
+          # warten, bis yt-dlp und ffmpeg selbst geladen sind
+          for ($i = 0; $i -lt 90 -and -not ($s.ytdlp -and $s.ffmpeg); $i++) {
+            Start-Sleep 5; $s = Invoke-RestMethod http://127.0.0.1:8765/api/status
+          }
+          $s | ConvertTo-Json
+          if (-not ($s.ytdlp -and $s.ffmpeg)) { Get-Content "$env:LOCALAPPDATA/ripper.ff/ripper.ff.log"; throw "Tools fehlen" }
+          try {
+            $info = Invoke-RestMethod -Method Post -ContentType application/json `
+              -Body '{"url":"https://soundcloud.com/forss/flickermood"}' http://127.0.0.1:8765/api/info
+            "Info: $($info.title) – $($info.entries.Count) Eintrag"
+          } catch { "WARNUNG: Info-Abruf fehlgeschlagen (Netz/Seite): $_" }
+          Invoke-RestMethod -Method Post -ContentType application/json -Body '{}' http://127.0.0.1:8765/api/quit
+          Get-Content "$env:LOCALAPPDATA/ripper.ff/ripper.ff.log"
+      - name: Release "windows" aktualisieren
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release view windows >/dev/null 2>&1 || \
+            gh release create windows --title "ripper.ff für Windows" \
+              --notes "Immer die neueste Windows-Version. ripper.ff.exe laden und starten." --latest
+          gh release upload windows dist/ripper.ff.exe --clobber

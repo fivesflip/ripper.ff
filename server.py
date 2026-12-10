@@ -25,13 +25,108 @@ PORT = int(os.environ.get("RIPPER_PORT", "8765"))
 HERE = Path(__file__).resolve().parent
 DEFAULT_OUT = str(Path.home() / "Music" / "SoundCloud")
 
+WIN = os.name == "nt"
+if WIN:
+    DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "ripper.ff"
+    LOGFILE = DATA / "ripper.ff.log"
+else:
+    DATA = Path.home() / "Library" / "Application Support" / "ripper.ff"
+    LOGFILE = Path.home() / "Library" / "Logs" / "ripper.ff.log"
+BIN = DATA / "bin"                       # Windows: selbst geladenes yt-dlp/ffmpeg
+
 # macOS-Apps (.command / Doppelklick) haben oft keinen Homebrew-PATH
 os.environ["PATH"] = os.pathsep.join(
-    [os.environ.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin"]
+    [str(BIN), os.environ.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin"]
 )
+# Windows: Kindprozesse ohne Konsolenfenster und mit UTF-8-Ausgabe
+SP = {}
+if WIN:
+    os.environ["PYTHONUTF8"] = "1"
+    os.environ["PYTHONIOENCODING"] = "utf-8"
+    SP = {"encoding": "utf-8", "errors": "replace", "creationflags": subprocess.CREATE_NO_WINDOW}
 
 YTDLP = shutil.which("yt-dlp")
 FFMPEG = shutil.which("ffmpeg")
+HINT_YT = "wird beim Start automatisch geladen" if WIN else "brew install yt-dlp"
+HINT_FF = "wird beim Start automatisch geladen" if WIN else "brew install ffmpeg"
+
+
+def reveal(path):
+    """Ordner/Datei im Finder bzw. Explorer zeigen."""
+    if WIN:
+        if os.path.isfile(path):
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+        else:
+            os.startfile(path)
+    else:
+        subprocess.Popen(["open", "-R", path] if os.path.isfile(path) else ["open", path])
+
+
+def choose_folder():
+    if WIN:
+        ps = ("Add-Type -AssemblyName System.Windows.Forms;"
+              "$f=New-Object System.Windows.Forms.Form -Property @{TopMost=$true};"
+              "$d=New-Object System.Windows.Forms.FolderBrowserDialog;"
+              "$d.Description='Zielordner für Downloads wählen';"
+              "if($d.ShowDialog($f) -eq 'OK'){[Console]::Out.Write($d.SelectedPath)}")
+        p = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps],
+                           capture_output=True, text=True, **SP)
+        return p.stdout.strip() or None
+    script = 'POSIX path of (choose folder with prompt "Zielordner für Downloads wählen")'
+    p = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
+    return p.stdout.strip().rstrip("/") if p.returncode == 0 else None
+
+
+def kill_tree(p):
+    try:
+        if WIN:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, **SP)
+        else:
+            os.killpg(p.pid, signal.SIGTERM)
+    except Exception:
+        pass
+
+
+def open_window(url):
+    """Chrome/Edge im App-Modus (eigenes Fenster), sonst Standardbrowser."""
+    if WIN:
+        try:
+            subprocess.Popen(["cmd", "/c", "start", "", "msedge", f"--app={url}", "--window-size=1320,940"], **SP)
+            return
+        except Exception:
+            pass
+    webbrowser.open(url)
+
+
+def ensure_tools():
+    """Windows: fehlendes yt-dlp/ffmpeg einmalig von GitHub nach BIN laden."""
+    global YTDLP, FFMPEG
+    if not WIN or (YTDLP and FFMPEG):
+        return
+    import zipfile
+    BIN.mkdir(parents=True, exist_ok=True)
+    try:
+        if not YTDLP:
+            log("SYS ⇩ lade yt-dlp …")
+            _curl("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe", out=BIN / "yt-dlp.exe")
+            YTDLP = str(BIN / "yt-dlp.exe")
+            log("SYS ✓ yt-dlp installiert", "ok")
+        if not FFMPEG:
+            log("SYS ⇩ lade ffmpeg (~130 MB, einmalig) …")
+            z = BIN / "ffmpeg.zip"
+            _curl("https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/"
+                  "ffmpeg-master-latest-win64-gpl.zip", out=z, timeout=1800)
+            with zipfile.ZipFile(z) as zf:
+                for m in zf.namelist():
+                    name = m.rsplit("/", 1)[-1]
+                    if name in ("ffmpeg.exe", "ffprobe.exe"):
+                        (BIN / name).write_bytes(zf.read(m))
+            z.unlink()
+            FFMPEG = str(BIN / "ffmpeg.exe")
+            log("SYS ✓ ffmpeg installiert", "ok")
+        BUS.emit("tools")
+    except Exception as e:
+        log(f"SYS ✗ Tool-Download fehlgeschlagen: {e}", "err")
 
 
 # --------------------------------------------------------------------------- events
@@ -82,7 +177,7 @@ def slug_title(url):
 
 def fetch_info(url):
     cmd = [YTDLP, "--no-update", "--flat-playlist", "-J", url]
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=180, **SP)
     if p.returncode != 0 or not p.stdout.strip():
         err = [l for l in p.stderr.splitlines() if "ERROR" in l]
         raise RuntimeError(err[-1] if err else (p.stderr.strip()[-300:] or "yt-dlp lieferte nichts"))
@@ -174,7 +269,7 @@ def enrich(url, entries):
     by_id = {e["id"]: e["idx"] for e in entries if e.get("id")}
     cmd = [YTDLP, "--no-update", "-i", "--skip-download", "--no-warnings",
            "--ignore-no-formats-error", "-j", url]
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, **SP)
     ENRICH["proc"] = p
     BUS.emit("enrich", state="start", total=len(entries))
     n = 0
@@ -254,7 +349,7 @@ class Job:
         cmd = self.build_cmd(e["url"])
         p = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
-            start_new_session=True,
+            start_new_session=not WIN, **SP,
         )
         with self.lock:
             self.procs.add(p)
@@ -345,10 +440,7 @@ class Job:
         self.cancelled = True
         with self.lock:
             for p in list(self.procs):
-                try:
-                    os.killpg(p.pid, signal.SIGTERM)
-                except Exception:
-                    pass
+                kill_tree(p)
 
 
 CURRENT: Job | None = None
@@ -392,11 +484,12 @@ class Handler(BaseHTTPRequestHandler):
             if YTDLP:
                 try:
                     ver = subprocess.run([YTDLP, "--version"], capture_output=True, text=True,
-                                         timeout=20).stdout.strip()
+                                         timeout=20, **SP).stdout.strip()
                 except Exception:
                     pass
             self._json({"ytdlp": bool(YTDLP), "ytdlp_version": ver, "ffmpeg": bool(FFMPEG),
-                        "default_out": DEFAULT_OUT, "busy": CURRENT is not None})
+                        "default_out": DEFAULT_OUT, "busy": CURRENT is not None,
+                        "hint_yt": HINT_YT, "hint_ff": HINT_FF})
         elif self.path == "/api/events":
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -470,7 +563,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/reveal":
             path = os.path.expanduser(body.get("path") or DEFAULT_OUT)
             os.makedirs(path, exist_ok=True) if not os.path.exists(path) else None
-            subprocess.Popen(["open", "-R", path] if os.path.isfile(path) else ["open", path])
+            reveal(path)
             return self._json({"ok": True})
 
         if self.path == "/api/export":
@@ -494,33 +587,32 @@ class Handler(BaseHTTPRequestHandler):
                 for r in rows:
                     f.write(";".join(cell(r.get(c, "")) for c in cols) + "\r\n")
             log(f"EXPORT ✓ {len(rows)} Spuren → {path}", "ok")
-            subprocess.Popen(["open", "-R", path])
+            reveal(path)
             return self._json({"ok": True, "path": path})
 
         if self.path == "/api/quit":
             if CURRENT:
                 CURRENT.cancel()
             if ENRICH["proc"] and ENRICH["proc"].poll() is None:
-                ENRICH["proc"].kill()
+                kill_tree(ENRICH["proc"])
             log("SYS ⏻ ripper.ff wird beendet", "warn")
             self._json({"ok": True})
             threading.Timer(0.3, lambda: os._exit(0)).start()
             return
 
         if self.path == "/api/choose-folder":
-            script = 'POSIX path of (choose folder with prompt "Zielordner für Downloads wählen")'
-            p = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
-            if p.returncode != 0:
-                return self._json({"cancelled": True})
-            return self._json({"path": p.stdout.strip().rstrip("/")})
+            path = choose_folder()
+            return self._json({"path": path} if path else {"cancelled": True})
 
         if self.path == "/api/update-ytdlp":
             log("SYS yt-dlp Update läuft …")
             if "/opt/homebrew/" in (YTDLP or "") or "/usr/local/Cellar" in os.path.realpath(YTDLP or ""):
                 cmd = ["brew", "upgrade", "yt-dlp"]
-            else:
+            elif not getattr(sys, "frozen", False) and Path(YTDLP or "").parent == Path(sys.executable).parent:
                 cmd = [sys.executable, "-m", "pip", "install", "-U", "yt-dlp"]
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            else:
+                cmd = [YTDLP, "-U"]                  # Standalone-Binary (z. B. Windows)
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, **SP)
             tail = (p.stdout + p.stderr).strip().splitlines()[-1:] or [""]
             log(f"SYS Update {'✓' if p.returncode == 0 else '✗'} {tail[0]}",
                 "ok" if p.returncode == 0 else "err")
@@ -530,21 +622,22 @@ class Handler(BaseHTTPRequestHandler):
 
 
 # --------------------------------------------------------------------------- auto-update
-# Holt neue Versionen von GitHub nach ~/Library/Application Support/ripper.ff/app
-# (start.sh startet bevorzugt diese Kopie) und startet neu, sobald nichts läuft.
+# Holt neue Versionen von GitHub nach <DATA>/app (start.sh bzw. die Windows-.exe
+# starten bevorzugt diese Kopie) und startet neu, sobald nichts läuft.
 REPO = "fivesflip/ripper.ff"
-UPD_DIR = Path.home() / "Library" / "Application Support" / "ripper.ff" / "app"
+UPD_DIR = DATA / "app"
 UPD_FILES = ("server.py", "index.html")
 UPD_EVERY = 6 * 3600
 
 
-def _curl(url, out=None, accept=None):
-    cmd = ["curl", "-fsSL", "--max-time", "60", url]
+def _curl(url, out=None, accept=None, timeout=60):
+    cmd = ["curl", "-fsSL", "--max-time", str(timeout), url]
     if accept:
         cmd[1:1] = ["-H", f"Accept: {accept}"]
     if out:
         cmd += ["-o", str(out)]
-    return subprocess.run(cmd, capture_output=True, text=out is None, check=True).stdout
+    return subprocess.run(cmd, capture_output=True, text=out is None, check=True,
+                          **(SP if out is None else {k: v for k, v in SP.items() if k == "creationflags"})).stdout
 
 
 def installed_commit():
@@ -601,8 +694,26 @@ def updater():
             args = [a for a in sys.argv[1:] if a != "--daemon"]
             if "--no-browser" not in args:
                 args.append("--no-browser")
-            os.execv(sys.executable, [sys.executable, str(UPD_DIR / "server.py"), *args])
+            if getattr(sys, "frozen", False):          # Windows-.exe lädt UPD_DIR/server.py selbst
+                cmd = [sys.executable, *args]
+            else:
+                cmd = [sys.executable, str(UPD_DIR / "server.py"), *args]
+            if WIN:
+                SRV["srv"].server_close()               # Port freigeben, dann neu starten
+                subprocess.Popen(cmd, creationflags=subprocess.DETACHED_PROCESS, close_fds=True)
+                os._exit(0)
+            os.execv(cmd[0], cmd)
         time.sleep(UPD_EVERY)
+
+
+SRV = {}
+
+
+def daemonize_win(logfile):
+    """Windows/pythonw: kein Fork, nur Ausgabe ins Log umleiten."""
+    Path(logfile).parent.mkdir(parents=True, exist_ok=True)
+    f = open(logfile, "a", buffering=1, encoding="utf-8")
+    sys.stdout = sys.stderr = f
 
 
 def daemonize(logfile):
@@ -624,26 +735,30 @@ def daemonize(logfile):
 
 
 def main():
-    if "--daemon" in sys.argv:
-        daemonize(os.path.expanduser("~/Library/Logs/ripper.ff.log"))
+    if WIN and ("--daemon" in sys.argv or sys.stdout is None):
+        daemonize_win(LOGFILE)
+    elif "--daemon" in sys.argv:
+        daemonize(str(LOGFILE))
     if not YTDLP:
-        print("yt-dlp nicht gefunden. Installieren mit:  brew install yt-dlp")
+        print(f"yt-dlp nicht gefunden ({HINT_YT})")
     if not FFMPEG:
-        print("ffmpeg nicht gefunden. Installieren mit:  brew install ffmpeg")
+        print(f"ffmpeg nicht gefunden ({HINT_FF})")
     try:
         srv = ThreadingHTTPServer((HOST, PORT), Handler)
     except OSError:
         # läuft schon – nur das Fenster öffnen
         print(f"ripper.ff läuft bereits auf http://{HOST}:{PORT}/")
         if "--no-browser" not in sys.argv:
-            webbrowser.open(f"http://{HOST}:{PORT}/")
+            open_window(f"http://{HOST}:{PORT}/")
         return
     srv.daemon_threads = True
+    SRV["srv"] = srv
     threading.Thread(target=updater, daemon=True).start()
+    threading.Thread(target=ensure_tools, daemon=True).start()
     url = f"http://{HOST}:{PORT}/"
     print(f"ripper.ff läuft auf {url}  (Ctrl+C zum Beenden)")
     if "--no-browser" not in sys.argv:
-        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.6, lambda: open_window(url)).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
