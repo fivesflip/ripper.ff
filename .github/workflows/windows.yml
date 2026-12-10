@@ -22,7 +22,7 @@ jobs:
           pyinstaller --onefile --noconsole --name ripper.ff
           --icon windows/ripper.ff.ico
           --add-data "server.py;." --add-data "index.html;."
-          --hidden-import tarfile --hidden-import tempfile --hidden-import zipfile
+          --paths . --hidden-import tarfile --hidden-import tempfile --hidden-import zipfile
           windows/launcher.py
       - name: Smoke-Test
         shell: pwsh
@@ -33,7 +33,11 @@ jobs:
           for ($i = 0; $i -lt 30; $i++) {
             try { $s = Invoke-RestMethod http://127.0.0.1:8765/api/status; break } catch { Start-Sleep 2 }
           }
-          if (-not $s) { throw "Server antwortet nicht" }
+          if (-not $s) {
+            Get-Content "$env:LOCALAPPDATA/ripper.ff/ripper.ff.log" -ErrorAction SilentlyContinue
+            python windows/launcher.py --no-browser   # zeigt den Traceback
+            throw "Server antwortet nicht"
+          }
           $s | ConvertTo-Json
           # warten, bis yt-dlp und ffmpeg selbst geladen sind
           for ($i = 0; $i -lt 90 -and -not ($s.ytdlp -and $s.ffmpeg); $i++) {
