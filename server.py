@@ -313,7 +313,7 @@ class Job:
         self.fmt = fmt
         self.quality = quality
         self.cover = cover
-        self.workers = max(1, min(4, int(workers)))
+        self.workers = max(1, min(8, int(workers)))
         self.archive = archive
         self.cancelled = False
         self.procs: set[subprocess.Popen] = set()
@@ -321,7 +321,8 @@ class Job:
         self.ok = self.fail = self.skip = 0
 
     def build_cmd(self, url):
-        cmd = [YTDLP, "--no-update", "-x", "--newline", "--progress", "--no-overwrites"]
+        cmd = [YTDLP, "--no-update", "-x", "--newline", "--progress", "--no-overwrites",
+               "--concurrent-fragments", "4"]
         if self.fmt != "orig":
             cmd += ["--audio-format", self.fmt]
             if self.fmt in ("mp3", "m4a", "opus", "vorbis"):
@@ -549,7 +550,7 @@ class Handler(BaseHTTPRequestHandler):
             if fmt not in ("mp3", "m4a", "flac", "wav", "opus", "orig"):
                 fmt = "mp3"
             CURRENT = Job(entries, folder, fmt, str(body.get("quality", "0"))[:5],
-                          bool(body.get("cover", True)), body.get("workers", 2),
+                          bool(body.get("cover", True)), body.get("workers", 4),
                           bool(body.get("archive", True)))
             threading.Thread(target=CURRENT.run, daemon=True).start()
             return self._json({"ok": True, "id": CURRENT.id, "folder": folder})

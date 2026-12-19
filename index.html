@@ -378,7 +378,7 @@ const Q_LOSSY = [
   {v:'0', label:'BEST'}, {v:'320K', label:'320K'}, {v:'256K', label:'256K'}, {v:'192K', label:'192K'}, {v:'128K', label:'128K'}
 ];
 const Q_NONE = [{v:'0', label:'—'}];
-const THR = [1,2,3,4].map(n => ({v:n, label:n+'×'}));
+const THR = [1,2,3,4,6,8].map(n => ({v:n, label:n+'×'}));
 
 const qKnob = Knob($('#kQ'), $('#vQ'), Q_LOSSY, store.get('q', 0), (_, i) => store.set('q', i));
 const fmtKnob = Knob($('#kFmt'), $('#vFmt'), FORMATS, store.get('fmt', 0), (s, i) => {
@@ -388,7 +388,7 @@ const fmtKnob = Knob($('#kFmt'), $('#vFmt'), FORMATS, store.get('fmt', 0), (s, i
   qKnob.setSteps(lossy ? Q_LOSSY : Q_NONE, lossy ? store.get('q', 0) : 0);
   $('#swCover').style.opacity = s.v === 'wav' ? .4 : 1;
 });
-const thrKnob = Knob($('#kThr'), $('#vThr'), THR, store.get('thr', 1), (_, i) => store.set('thr', i));
+const thrKnob = Knob($('#kThr'), $('#vThr'), THR, store.get('thr8', 3), (_, i) => store.set('thr8', i));
 
 function Switch(el, key, def){
   const s = {on: store.get(key, def)};
